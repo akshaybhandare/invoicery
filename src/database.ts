@@ -961,6 +961,7 @@ export function updateInvoiceStatus(id: string, newStatus: string) {
 }
 
 export function recordPayment(payment: PaymentPayload) {
+  let newPaymentId: number | undefined;
   const transaction = db.transaction(() => {
     // Look up customer ID (party_id) and grand_total
     const invRow = db.query("SELECT customer_id, grand_total FROM invoices WHERE invoice_number = ?;").get(payment.invoice_number) as { customer_id: string, grand_total: number } | null;
@@ -971,7 +972,7 @@ export function recordPayment(payment: PaymentPayload) {
       INSERT INTO payments (direction, party_id, invoice_number, amount, payment_date, payment_method, reference_number, notes)
       VALUES ($direction, $party_id, $invoice_number, $amount, $payment_date, $payment_method, $reference_number, $notes);
     `);
-    stmt.run({
+    const ins = stmt.run({
       $direction: 'IN',
       $party_id: invRow.customer_id,
       $invoice_number: payment.invoice_number,
@@ -992,8 +993,56 @@ export function recordPayment(payment: PaymentPayload) {
       newStatus = "Paid";
     }
     updateInvoiceStatus(payment.invoice_number, newStatus);
+    newPaymentId = Number(ins.lastInsertRowid);
   });
-  return transaction();
+  transaction();
+  return newPaymentId;
+}
+
+// --- Payment Undo (last 3 recorded payments) ---
+
+export function getUndoablePayments() {
+  return db.query(`
+    SELECT id, invoice_number, amount, payment_date, notes
+    FROM payments
+    WHERE direction = 'IN' AND invoice_number IS NOT NULL
+    ORDER BY id DESC LIMIT 3;
+  `).all();
+}
+
+export function undoPayment(paymentId: number) {
+  const transaction = db.transaction(() => {
+    const row = db.query(
+      "SELECT id, invoice_number FROM payments WHERE id = ? AND direction = 'IN' AND invoice_number IS NOT NULL;"
+    ).get(paymentId) as { id: number; invoice_number: string } | null;
+    if (!row) {
+      throw new Error(`Payment ${paymentId} not found (only the last 3 recorded payments can be undone)`);
+    }
+
+    // Enforce the "last 3" rule server-side
+    const undoable = (getUndoablePayments() as { id: number }[]).map((p) => Number(p.id));
+    if (!undoable.includes(Number(paymentId))) {
+      throw new Error("Only the last 3 recorded payments can be undone");
+    }
+
+    db.prepare("DELETE FROM payments WHERE id = ?;").run(paymentId);
+
+    // Recompute invoice status from the remaining payments
+    const sumRow = db.query("SELECT SUM(amount) as paid FROM payments WHERE invoice_number = ?;")
+      .get(row.invoice_number) as { paid: number | null };
+    const paid = sumRow.paid || 0;
+    const invRow = db.query("SELECT grand_total FROM invoices WHERE invoice_number = ?;")
+      .get(row.invoice_number) as { grand_total: number } | null;
+
+    let newStatus = "Partially Paid";
+    if (paid <= 0) {
+      newStatus = "Unpaid";
+    } else if (invRow && paid >= invRow.grand_total) {
+      newStatus = "Paid";
+    }
+    updateInvoiceStatus(row.invoice_number, newStatus);
+  });
+  transaction();
 }
 
 // --- Suppliers CRUD ---

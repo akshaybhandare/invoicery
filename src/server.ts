@@ -33,6 +33,8 @@ import {
   deleteInvoice,
   updateInvoiceStatus,
   recordPayment,
+  getUndoablePayments,
+  undoPayment,
   getSuppliers,
   createSupplier,
   getPurchases,
@@ -918,11 +920,35 @@ const server = serve({
         if (!body.invoice_number || !body.amount || !body.payment_date || !body.payment_method) {
           return jsonResponse({ error: "Missing required payment fields: invoice_number, amount, payment_date, payment_method" }, 400);
         }
-        recordPayment(body);
-        return jsonResponse({ success: true, message: "Payment recorded successfully" }, 201);
+        const paymentId = recordPayment(body);
+        return jsonResponse({ success: true, message: "Payment recorded successfully", payment_id: Number(paymentId ?? 0) }, 201);
       } catch (err: any) {
         console.error("POST Payment error:", err);
         return jsonResponse({ error: err.message || "Failed to record payment" }, 500);
+      }
+    }
+
+    // --- API: Payment Undo (last 3 recorded payments) ---
+    if (url.pathname === "/api/payments/undoable" && method === "GET") {
+      try {
+        return jsonResponse(getUndoablePayments());
+      } catch (err: any) {
+        console.error("GET Undoable Payments error:", err);
+        return jsonResponse({ error: "Failed to fetch undoable payments" }, 500);
+      }
+    }
+
+    if (url.pathname === "/api/payments/undo" && method === "DELETE") {
+      try {
+        const id = Number(url.searchParams.get("id"));
+        if (!id) {
+          return jsonResponse({ error: "Payment id query parameter is required" }, 400);
+        }
+        undoPayment(id);
+        return jsonResponse({ success: true, message: "Payment undone successfully" });
+      } catch (err: any) {
+        console.error("DELETE Payment Undo error:", err);
+        return jsonResponse({ error: err.message || "Failed to undo payment" }, 400);
       }
     }
 
