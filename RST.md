@@ -342,6 +342,13 @@ Fields
 * Date
 * Reference Number
 
+Entry Type (signed payments)
+
+* PAYMENT — reduces the invoice balance (stored as a positive amount)
+* ADJUSTMENT — increases the invoice balance (stored as a negative amount, tagged `[ADJUSTMENT]` in the notes for audit clarity); use for extra charges or corrections recorded after the fact
+* Adjustments are capped per entry at the invoice grand total; they never alter GST/taxable values — taxable extra charges must be added as invoice line items via Edit
+* Zero/negative net payments map the invoice status to `Confirmed` (unpaid/awaiting payment); overpayments map to `Paid` with the due clamped to `₹0.00 (overpaid)` on print
+
 Payments
 
 Track supplier payments.
@@ -646,7 +653,13 @@ System shall calculate GST automatically.
 FR-005
 -------
 
-System shall track payments.
+System shall track payments. Payments are signed entries: a positive amount is a
+customer receipt (reduces the balance); a negative amount is an adjustment that
+increases the balance (tagged `[ADJUSTMENT]` in the ledger, capped per entry at
+the invoice grand total). The invoice status is recomputed automatically from
+the rounded sum of signed payment entries: `Confirmed` (net <= 0), `Partially
+Paid`, or `Paid` (>= grand_total − 0.005). Adjustments never alter GST/taxable
+values — taxable extra charges are added as invoice line items via Edit.
 
 FR-006
 -------

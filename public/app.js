@@ -2507,9 +2507,15 @@ document.addEventListener("DOMContentLoaded", () => {
     if (mode === "adjustment") {
       if (label) label.textContent = "Adjustment Amount (₹) *";
       if (amountEl) amountEl.max = "";
+      // A due-sized prefill is meaningless (and dangerous) for an adjustment:
+      // clearing prevents the stale-prefill mis-entry trap (Round-3 review).
+      if (amountEl) amountEl.value = "";
     } else {
       if (label) label.textContent = "Payment Amount (₹) *";
-      if (amountEl && due > 0) amountEl.max = due.toFixed(2);
+      if (amountEl) {
+        amountEl.max = due > 0 ? due.toFixed(2) : "";
+        amountEl.value = due > 0 ? due.toFixed(2) : "";
+      }
     }
     updatePaymentNewBalance();
   }
