@@ -397,4 +397,143 @@ describe("Database Path & Full CRUD & Backup Verification", () => {
       expect(found).toBeUndefined();
     });
   });
+
+  describe("Signed Partial Payments (#11)", () => {
+    const signedInvId = "TEST-INV-SIGNED-1";
+    const signedCustId = "SIGNED-CUST-1";
+    const signedProdId = "SIGNED-PROD-1";
+
+    beforeAll(() => {
+      createCustomer({
+        id: signedCustId,
+        name: "Signed Payments Test Cust",
+        state: "Karnataka",
+        state_code: "29"
+      });
+
+      const gstRates = db.query("SELECT id FROM gst_rates WHERE rate = 18.0;").get() as { id: number };
+      createProduct({
+        id: signedProdId,
+        name: "Signed Test Item",
+        gst_rate_id: gstRates.id,
+        unit: "PCS",
+        selling_price: 5000.0,
+        current_stock: 10.0
+      });
+
+      createInvoice(
+        {
+          id: signedInvId,
+          invoice_date: "2026-12-16",
+          customer_id: signedCustId,
+          place_of_supply: "Karnataka",
+          notes: "Signed payments test invoice",
+          taxable_value: 5000.0,
+          cgst_amount: 0.0,
+          sgst_amount: 0.0,
+          igst_amount: 0.0,
+          round_off: 0.0,
+          grand_total: 5000.0,
+          status: "Confirmed"
+        },
+        [
+          {
+            product_id: signedProdId,
+            product_name: "Signed Test Item",
+            quantity: 1,
+            unit: "PCS",
+            unit_price: 5000.0,
+            taxable_value: 5000.0,
+            gst_rate: 0.0,
+            cgst_amount: 0.0,
+            sgst_amount: 0.0,
+            igst_amount: 0.0,
+            total_amount: 5000.0
+          }
+        ]
+      );
+    });
+
+    test("payment reduces balance and flips to Partially Paid", () => {
+      recordPayment({ invoice_number: signedInvId, amount: 1000, payment_date: "2026-12-16", payment_method: "UPI", notes: "part 1" });
+      const inv = getInvoice(signedInvId)?.invoice;
+      expect(inv?.status).toBe("Partially Paid");
+      expect(inv?.paid_amount).toBe(1000);
+    });
+
+    test("adjustment +1000 (stored negative): due returns to full, status Confirmed — CHECK-constraint regression", () => {
+      // A prior version wrote the invalid status 'Unpaid' here, which the
+      // invoices CHECK constraint rejected (IntegrityError, payment lost).
+      recordPayment({ invoice_number: signedInvId, amount: -1000, payment_date: "2026-12-16", payment_method: "Cash", notes: "extra charge" });
+      const inv = getInvoice(signedInvId)?.invoice;
+      expect(inv?.status).toBe("Confirmed"); // zero net paid -> Confirmed, never 'Unpaid'
+      expect(inv?.paid_amount).toBe(0);
+    });
+
+    test("adjustment on a Paid invoice reverts it to Partially Paid", () => {
+      recordPayment({ invoice_number: signedInvId, amount: 5000, payment_date: "2026-12-16", payment_method: "UPI", notes: "settle" });
+      let inv = getInvoice(signedInvId)?.invoice;
+      expect(inv?.status).toBe("Paid");
+
+      recordPayment({ invoice_number: signedInvId, amount: -2000, payment_date: "2026-12-16", payment_method: "Cash", notes: "reversal" });
+      inv = getInvoice(signedInvId)?.invoice;
+      expect(inv?.status).toBe("Partially Paid");
+      expect(inv?.paid_amount).toBe(3000);
+    });
+
+    test("overpayment: due negative, status Paid (rounding-safe)", () => {
+      // 0.10+0.20+0.30 style float drift must not stick the invoice in Partially Paid
+      recordPayment({ invoice_number: signedInvId, amount: 2000.1, payment_date: "2026-12-16", payment_method: "UPI", notes: "advance" });
+      const inv = getInvoice(signedInvId)?.invoice;
+      expect(inv?.status).toBe("Paid");
+      expect(inv?.paid_amount).toBe(5000.1);
+    });
+
+    test("Round-2: payments on Draft/Cancelled invoices are rejected (no resurrection, no stock mutation)", () => {
+      // Cancelled
+      db.run("UPDATE invoices SET status = 'Cancelled' WHERE invoice_number = ?;", [signedInvId]);
+      let threw = false;
+      try {
+        recordPayment({ invoice_number: signedInvId, amount: 1000, payment_date: "2026-12-16", payment_method: "UPI", notes: "should fail" });
+      } catch (e: any) {
+        threw = /cannot accept payments/.test(e.message);
+      }
+      expect(threw).toBe(true);
+      const cancelledInv = getInvoice(signedInvId)?.invoice;
+      expect(cancelledInv?.status).toBe("Cancelled"); // not resurrected
+
+      // Draft
+      db.run("UPDATE invoices SET status = 'Draft' WHERE invoice_number = ?;", [signedInvId]);
+      threw = false;
+      try {
+        recordPayment({ invoice_number: signedInvId, amount: 1000, payment_date: "2026-12-16", payment_method: "UPI" });
+      } catch (e: any) {
+        threw = /cannot accept payments/.test(e.message);
+      }
+      expect(threw).toBe(true);
+      expect(getInvoice(signedInvId)?.invoice.status).toBe("Draft");
+
+      // restore for later tests
+      db.run("UPDATE invoices SET status = 'Confirmed' WHERE invoice_number = ?;", [signedInvId]);
+    });
+
+    test("Round-2: adjustment magnitude is capped at the grand total", () => {
+      let threw = false;
+      try {
+        recordPayment({ invoice_number: signedInvId, amount: -1000000, payment_date: "2026-12-16", payment_method: "Cash" });
+      } catch (e: any) {
+        threw = /exceeds the invoice grand total/.test(e.message);
+      }
+      expect(threw).toBe(true);
+      const inv = getInvoice(signedInvId)?.invoice;
+      expect(inv?.paid_amount).toBe(5000.1); // unchanged by the rejected adjustment
+    });
+
+    afterAll(() => {
+      db.run("DELETE FROM payments WHERE invoice_number = ?;", [signedInvId]);
+      db.run("DELETE FROM invoices WHERE invoice_number = ?;", [signedInvId]);
+      db.run("DELETE FROM products WHERE id = ?;", [signedProdId]);
+      db.run("DELETE FROM customers WHERE id = ?;", [signedCustId]);
+    });
+  });
 });

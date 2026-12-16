@@ -1009,6 +1009,10 @@ document.addEventListener("DOMContentLoaded", () => {
           const tdPaid = document.createElement("td");
           const paidVal = parseFloat(inv.paid_amount || 0);
           tdPaid.textContent = `₹${paidVal.toFixed(2)}`;
+          if (paidVal < 0) {
+            tdPaid.style.color = "var(--color-ember)";
+            tdPaid.title = "Includes adjustments that increased the balance";
+          }
           tr.appendChild(tdPaid);
 
           const tdDue = document.createElement("td");
@@ -1028,7 +1032,10 @@ document.addEventListener("DOMContentLoaded", () => {
           
           const tdActions = document.createElement("td");
 
-          if (dueVal > 0.01) {
+          // PAY/ADJUST is available on every actionable invoice (Confirmed /
+          // Paid / Partially Paid): adjustments on a fully-paid invoice are a
+          // core scenario, so the button is not gated on dueVal > 0.01 anymore.
+          if (["Confirmed", "Paid", "Partially Paid"].includes(inv.status)) {
             const btnPay = document.createElement("button");
             btnPay.className = "btn-small edit";
             btnPay.style.backgroundColor = "#fc5000";
@@ -2107,8 +2114,13 @@ document.addEventListener("DOMContentLoaded", () => {
 
       const printPaidVal = parseFloat(invoice.paid_amount || 0);
       const printDueVal = parseFloat(invoice.grand_total) - printPaidVal;
-      document.getElementById("print-summary-paid").textContent = `₹${printPaidVal.toFixed(2)}`;
-      document.getElementById("print-summary-due").textContent = `₹${printDueVal.toFixed(2)}`;
+      // Negative paid = net adjustments exceeded payments: never print a
+      // negative PAID figure on a customer-facing invoice.
+      document.getElementById("print-summary-paid").textContent =
+        printPaidVal < 0 ? "₹0.00 (net adjusted)" : `₹${printPaidVal.toFixed(2)}`;
+      document.getElementById("print-summary-due").textContent =
+        `₹${Math.max(0, printDueVal).toFixed(2)}` +
+        (printDueVal < -0.005 ? " (overpaid)" : printPaidVal < 0 ? " (incl. adjustments)" : "");
 
       // Toggle display of CGST/SGST/IGST in printed invoice based on GST configuration and locale
       const rowCgst = document.getElementById("print-row-cgst");
@@ -2464,13 +2476,65 @@ document.addEventListener("DOMContentLoaded", () => {
   function openRecordPaymentModal(invoice, dueVal) {
     document.getElementById("pay-invoice-no").value = invoice.id;
     document.getElementById("pay-balance-due-display").value = dueVal.toFixed(2);
-    document.getElementById("pay-amount").value = dueVal.toFixed(2);
-    document.getElementById("pay-amount").max = dueVal.toFixed(2);
+    // Fully-paid/over-adjusted invoices open with an empty amount: the user
+    // picks ADJUSTMENT and enters the increase explicitly.
+    document.getElementById("pay-amount").value = dueVal > 0 ? dueVal.toFixed(2) : "";
+    document.getElementById("pay-amount").max = dueVal > 0 ? dueVal.toFixed(2) : "";
     document.getElementById("pay-date").value = new Date().toISOString().split("T")[0];
     document.getElementById("pay-ref-no").value = "";
     document.getElementById("pay-notes").value = "";
+    // Reset to PAYMENT mode and stash the current due for the live balance preview
+    const typePayment = document.querySelector('input[name="pay-entry-type"][value="payment"]');
+    if (typePayment) typePayment.checked = true;
+    paymentModal.dataset.due = String(dueVal);
+    updatePaymentEntryTypeUI();
     paymentModal.classList.add("active");
   }
+
+  // Signed-entry toggle: PAYMENT reduces the balance, ADJUSTMENT increases it.
+  // The server stores adjustments as negative amounts; paid_amount = SUM(amount)
+  // over signed entries, so due = grand_total - SUM(amount) holds in both modes.
+  function paymentEntryMode() {
+    const checked = document.querySelector('input[name="pay-entry-type"]:checked');
+    return checked ? checked.value : "payment";
+  }
+
+  function updatePaymentEntryTypeUI() {
+    const mode = paymentEntryMode();
+    const due = parseFloat(paymentModal.dataset.due || "0");
+    const label = document.getElementById("pay-amount-label");
+    const amountEl = document.getElementById("pay-amount");
+    if (mode === "adjustment") {
+      if (label) label.textContent = "Adjustment Amount (₹) *";
+      if (amountEl) amountEl.max = "";
+      // A due-sized prefill is meaningless (and dangerous) for an adjustment:
+      // clearing prevents the stale-prefill mis-entry trap (Round-3 review).
+      if (amountEl) amountEl.value = "";
+    } else {
+      if (label) label.textContent = "Payment Amount (₹) *";
+      if (amountEl) {
+        amountEl.max = due > 0 ? due.toFixed(2) : "";
+        amountEl.value = due > 0 ? due.toFixed(2) : "";
+      }
+    }
+    updatePaymentNewBalance();
+  }
+
+  function updatePaymentNewBalance() {
+    const due = parseFloat(paymentModal.dataset.due || "0");
+    const mode = paymentEntryMode();
+    const amt = Math.abs(parseFloat(document.getElementById("pay-amount").value) || 0);
+    const hint = document.getElementById("pay-new-balance");
+    if (!amt) { if (hint) hint.textContent = ""; return; }
+    const newDue = mode === "adjustment" ? due + amt : due - amt;
+    hint.textContent = `Balance after this entry: ₹${newDue.toFixed(2)}` +
+      (newDue <= 0.005 ? " (fully settled)" : newDue > due ? " (due increases)" : " (due decreases)");
+  }
+
+  document.querySelectorAll('input[name="pay-entry-type"]').forEach(radio => {
+    radio.addEventListener("change", updatePaymentEntryTypeUI);
+  });
+  document.getElementById("pay-amount").addEventListener("input", updatePaymentNewBalance);
 
   btnCancelPayment.addEventListener("click", () => {
     paymentModal.classList.remove("active");
@@ -2478,13 +2542,18 @@ document.addEventListener("DOMContentLoaded", () => {
 
   paymentForm.addEventListener("submit", async (e) => {
     e.preventDefault();
+    const mode = paymentEntryMode();
+    const entered = Math.abs(parseFloat(document.getElementById("pay-amount").value) || 0);
+    if (!entered) { alert("Enter a non-zero amount"); return; }
     const payload = {
       invoice_number: document.getElementById("pay-invoice-no").value,
-      amount: parseFloat(document.getElementById("pay-amount").value),
+      // Adjustments are stored as negative amounts: paid_amount = SUM(amount)
+      // over signed entries, so due = grand_total - SUM(amount) in both modes.
+      amount: mode === "adjustment" ? -entered : entered,
       payment_date: document.getElementById("pay-date").value,
       payment_method: document.getElementById("pay-method").value,
       reference_number: document.getElementById("pay-ref-no").value.trim(),
-      notes: document.getElementById("pay-notes").value.trim()
+      notes: (mode === "adjustment" ? "[ADJUSTMENT] " : "") + document.getElementById("pay-notes").value.trim()
     };
 
     try {
@@ -3786,10 +3855,13 @@ document.addEventListener("DOMContentLoaded", () => {
           tr.appendChild(tdDate);
 
           const tdDir = document.createElement("td");
-          tdDir.textContent = p.direction;
+          // Negative IN rows are adjustments (increase the balance) — label and
+          // colour them so a red/green read of the ledger stays honest.
+          const isAdjustment = p.direction === "IN" && parseFloat(p.amount) < 0;
+          tdDir.textContent = isAdjustment ? "IN (ADJ)" : p.direction;
           tdDir.style.fontWeight = "bold";
           if (p.direction === "IN") {
-            tdDir.style.color = "green";
+            tdDir.style.color = isAdjustment ? "#d08700" : "green";
           } else {
             tdDir.style.color = "var(--color-ember)";
           }

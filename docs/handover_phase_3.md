@@ -28,7 +28,7 @@ This document details the database, server, UI styling, and GSTR validation test
   - Newly created sales invoices default to **Confirmed** (unpaid).
   - Added a **`PAY`** action button dynamically visible in the dashboard grid when there is a remaining balance due.
   - Implemented a **Record Payment Modal** to log payment dates, amounts, payment methods (UPI, Cash, Bank Transfer, Cheque, Card), transaction reference IDs, and notes.
-  - On payment submission, the transaction-safe SQL handler inserts a row into the `payments` table and automatically advances the invoice status to `Partially Paid` or `Paid` depending on the cumulative payments recorded.
+  - On payment submission, the transaction-safe SQL handler inserts a row into the `payments` table and automatically recomputes the invoice status from the rounded sum of signed payment entries: `Confirmed` (net <= 0, includes adjustments that reverse prior payments), `Partially Paid`, or `Paid` (net >= grand_total − 0.005).
 - **Invoice Editor Modal**:
   - Auto-selects Place of Supply to match customer profile on choice.
   - **Inline HSN & GST Slabs Override**: Grid rows contain editable HSN input fields and a dropdown select for GST slabs (0%, 5%, 12%, 18%, 28%). Product selection sets defaults, but users can customize either parameter per-product directly in the line.

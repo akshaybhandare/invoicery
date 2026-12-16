@@ -111,6 +111,7 @@ export interface Expense {
 
 export interface PaymentPayload {
   invoice_number: string;
+  /** Positive = customer payment (reduces balance). Negative = adjustment (increases balance). */
   amount: number;
   payment_date: string;
   payment_method: string;
@@ -704,7 +705,7 @@ export function getNextInvoiceNumber() {
 export function getInvoices() {
   return db.query(`
     SELECT i.invoice_number as id, i.invoice_date, i.customer_id, i.place_of_supply, i.online_order_number, i.taxable_amount as taxable_value, i.total_cgst as cgst_amount, i.total_sgst as sgst_amount, i.total_igst as igst_amount, i.round_off, i.grand_total, i.status, c.name as customer_name, c.gstin as customer_gstin,
-           COALESCE((SELECT SUM(amount) FROM payments WHERE invoice_number = i.invoice_number), 0) as paid_amount 
+           COALESCE(ROUND((SELECT SUM(amount) FROM payments WHERE invoice_number = i.invoice_number), 2), 0) as paid_amount 
     FROM invoices i
     LEFT JOIN customers c ON i.customer_id = c.id
     ORDER BY i.invoice_date DESC, i.invoice_number DESC;
@@ -714,7 +715,7 @@ export function getInvoices() {
 export function getInvoice(id: string) {
   const invoice = db.query(`
     SELECT i.invoice_number as id, i.invoice_date, i.customer_id, i.place_of_supply, i.online_order_number, c.state_code, i.taxable_amount as taxable_value, i.total_cgst as cgst_amount, i.total_sgst as sgst_amount, i.total_igst as igst_amount, i.round_off, i.grand_total, i.notes, i.status, c.name as customer_name, c.gstin as customer_gstin, c.phone as customer_phone, c.billing_address as customer_billing_address,
-           COALESCE((SELECT SUM(amount) FROM payments WHERE invoice_number = i.invoice_number), 0) as paid_amount
+           COALESCE(ROUND((SELECT SUM(amount) FROM payments WHERE invoice_number = i.invoice_number), 2), 0) as paid_amount
     FROM invoices i
     LEFT JOIN customers c ON i.customer_id = c.id
     WHERE i.invoice_number = ?;
@@ -801,7 +802,7 @@ export function updateInvoice(inv: InvoicePayload, items: InvoiceItemPayload[]) 
   const transaction = db.transaction(() => {
     const existing = db.query(`
       SELECT invoice_number, status, grand_total,
-             COALESCE((SELECT SUM(amount) FROM payments WHERE invoice_number = invoices.invoice_number), 0) as paid_amount
+             ROUND(COALESCE((SELECT SUM(amount) FROM payments WHERE invoice_number = invoices.invoice_number), 0), 2) as paid_amount
       FROM invoices
       WHERE invoice_number = ?;
     `).get(inv.id) as { invoice_number: string; status: string; grand_total: number; paid_amount: number } | null;
@@ -829,7 +830,7 @@ export function updateInvoice(inv: InvoicePayload, items: InvoiceItemPayload[]) 
     let newStatus = inv.status || existing.status;
     const paidAmount = Number(existing.paid_amount) || 0;
     if (paidAmount > 0) {
-      if (paidAmount >= inv.grand_total) {
+      if (paidAmount >= inv.grand_total - 0.005) {
         newStatus = "Paid";
       } else {
         newStatus = "Partially Paid";
@@ -962,9 +963,22 @@ export function updateInvoiceStatus(id: string, newStatus: string) {
 
 export function recordPayment(payment: PaymentPayload) {
   const transaction = db.transaction(() => {
-    // Look up customer ID (party_id) and grand_total
-    const invRow = db.query("SELECT customer_id, grand_total FROM invoices WHERE invoice_number = ?;").get(payment.invoice_number) as { customer_id: string, grand_total: number } | null;
+    // Look up customer ID, grand_total AND status — payments must never
+    // resurrect Draft/Cancelled invoices (Round-2 review, live-verified:
+    // paying a Cancelled invoice flipped it to Partially Paid and
+    // double-adjusted stock via updateInvoiceStatus).
+    const invRow = db.query("SELECT customer_id, grand_total, status FROM invoices WHERE invoice_number = ?;").get(payment.invoice_number) as { customer_id: string, grand_total: number, status: string } | null;
     if (!invRow) throw new Error(`Invoice ${payment.invoice_number} not found`);
+    const ACTIONABLE = ["Confirmed", "Partially Paid", "Paid"];
+    if (!ACTIONABLE.includes(invRow.status)) {
+      throw new Error(`Invoice ${payment.invoice_number} is ${invRow.status} and cannot accept payments`);
+    }
+    // Adjustment magnitude is capped at the invoice grand total: adjustments
+    // re-add money already in the order total, so anything larger is a
+    // data-entry error, not a business case.
+    if (payment.amount < 0 && Math.abs(payment.amount) > invRow.grand_total + 0.005) {
+      throw new Error(`Adjustment of ₹${Math.abs(payment.amount).toFixed(2)} exceeds the invoice grand total (₹${invRow.grand_total.toFixed(2)})`);
+    }
 
     // 1. Insert payment record
     const stmt = db.prepare(`
@@ -982,13 +996,20 @@ export function recordPayment(payment: PaymentPayload) {
       $notes: payment.notes || null
     });
 
-    // 2. Compute total payments recorded for this invoice
-    const sumRow = db.query("SELECT SUM(amount) as paid FROM payments WHERE invoice_number = ?;").get(payment.invoice_number) as { paid: number | null };
+    // 2. Compute total payments recorded for this invoice (rounded: REAL sums
+    //    accumulate float drift, which would break the >= grand_total compare)
+    const sumRow = db.query("SELECT ROUND(SUM(amount), 2) as paid FROM payments WHERE invoice_number = ?;").get(payment.invoice_number) as { paid: number | null };
     const paid = sumRow.paid || 0;
 
-    // 3. Update status
+    // 3. Update status (signed entries supported: negative amounts = adjustments
+    //    that increase the balance, so `paid` can legitimately be <= 0)
+    // NOTE: 'Unpaid' is NOT a valid status in the invoices CHECK constraint —
+    // zero/negative net payments map to 'Confirmed' (unpaid/awaiting payment),
+    // matching the convention in updateInvoice().
     let newStatus = "Partially Paid";
-    if (paid >= invRow.grand_total) {
+    if (paid <= 0) {
+      newStatus = "Confirmed";
+    } else if (paid >= invRow.grand_total - 0.005) {
       newStatus = "Paid";
     }
     updateInvoiceStatus(payment.invoice_number, newStatus);
