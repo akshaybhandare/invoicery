@@ -983,8 +983,9 @@ export function recordPayment(payment: PaymentPayload) {
       $notes: payment.notes || null
     });
 
-    // 2. Compute total payments recorded for this invoice
-    const sumRow = db.query("SELECT SUM(amount) as paid FROM payments WHERE invoice_number = ?;").get(payment.invoice_number) as { paid: number | null };
+    // 2. Compute total payments recorded for this invoice (rounded: REAL sums
+    //    accumulate float drift, which would break the >= grand_total compare)
+    const sumRow = db.query("SELECT ROUND(SUM(amount), 2) as paid FROM payments WHERE invoice_number = ?;").get(payment.invoice_number) as { paid: number | null };
     const paid = sumRow.paid || 0;
 
     // 3. Update status
@@ -1027,8 +1028,10 @@ export function undoPayment(paymentId: number) {
 
     db.prepare("DELETE FROM payments WHERE id = ?;").run(paymentId);
 
-    // Recompute invoice status from the remaining payments
-    const sumRow = db.query("SELECT SUM(amount) as paid FROM payments WHERE invoice_number = ?;")
+    // Recompute invoice status from the remaining payments.
+    // ROUNDED + epsilon (float drift) and 'Confirmed' for zero/negative net
+    // paid (the CHECK constraint has no 'Unpaid' status — same fix as #14).
+    const sumRow = db.query("SELECT ROUND(SUM(amount), 2) as paid FROM payments WHERE invoice_number = ?;")
       .get(row.invoice_number) as { paid: number | null };
     const paid = sumRow.paid || 0;
     const invRow = db.query("SELECT grand_total FROM invoices WHERE invoice_number = ?;")
@@ -1036,8 +1039,8 @@ export function undoPayment(paymentId: number) {
 
     let newStatus = "Partially Paid";
     if (paid <= 0) {
-      newStatus = "Unpaid";
-    } else if (invRow && paid >= invRow.grand_total) {
+      newStatus = "Confirmed";
+    } else if (invRow && paid >= invRow.grand_total - 0.005) {
       newStatus = "Paid";
     }
     updateInvoiceStatus(row.invoice_number, newStatus);
