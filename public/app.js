@@ -2461,6 +2461,51 @@ document.addEventListener("DOMContentLoaded", () => {
   const paymentForm = document.getElementById("payment-form");
   const btnCancelPayment = document.getElementById("btn-cancel-payment");
 
+  // Undo toast: appears right after a payment is recorded (server enforces last-3 window)
+  let undoToastTimer = null;
+  function showPaymentUndoToast(paymentId) {
+    if (!paymentId) return;
+    let toast = document.getElementById("payment-undo-toast");
+    if (!toast) {
+      toast = document.createElement("div");
+      toast.id = "payment-undo-toast";
+      toast.style.cssText = "position:fixed;bottom:24px;left:50%;transform:translateX(-50%);" +
+        "background:var(--color-bg-elevated, #1a1a1a);color:var(--color-text, #eee);border:1px solid #444;" +
+        "border-radius:8px;padding:10px 16px;display:flex;gap:14px;align-items:center;z-index:9999;" +
+        "box-shadow:0 6px 24px rgba(0,0,0,.45);font-size:13px;";
+      document.body.appendChild(toast);
+    }
+    toast.innerHTML = "";
+    const msg = document.createElement("span");
+    msg.textContent = "Payment recorded.";
+    toast.appendChild(msg);
+    const btnUndo = document.createElement("button");
+    btnUndo.type = "button";
+    btnUndo.textContent = "UNDO";
+    btnUndo.style.cssText = "background:none;border:1px solid var(--color-ember, #e25822);color:var(--color-ember, #e25822);" +
+      "border-radius:6px;padding:4px 12px;cursor:pointer;font-weight:bold;font-size:12px;";
+    btnUndo.addEventListener("click", async () => {
+      btnUndo.disabled = true;
+      btnUndo.textContent = "...";
+      try {
+        const resU = await fetch(`/api/payments/undo?id=${Number(paymentId)}`, { method: "DELETE" });
+        const resultU = await resU.json();
+        if (!resU.ok) throw new Error(resultU.error || "Failed to undo payment");
+        msg.textContent = "Payment undone.";
+        btnUndo.remove();
+        fetchInvoices();
+      } catch (err) {
+        alert(`Undo failed: ${err.message}`);
+        btnUndo.disabled = false;
+        btnUndo.textContent = "UNDO";
+      }
+    });
+    toast.appendChild(btnUndo);
+    toast.style.display = "flex";
+    clearTimeout(undoToastTimer);
+    undoToastTimer = setTimeout(() => { toast.style.display = "none"; }, 10000);
+  }
+
   function openRecordPaymentModal(invoice, dueVal) {
     document.getElementById("pay-invoice-no").value = invoice.id;
     document.getElementById("pay-balance-due-display").value = dueVal.toFixed(2);
@@ -2498,6 +2543,7 @@ document.addEventListener("DOMContentLoaded", () => {
       
       paymentModal.classList.remove("active");
       fetchInvoices();
+      showPaymentUndoToast(result.payment_id);
     } catch (err) {
       alert("Error: " + err.message);
     }
@@ -3767,12 +3813,24 @@ document.addEventListener("DOMContentLoaded", () => {
       if (!res.ok) throw new Error("Failed to load payments ledger");
       const ledger = await res.json();
 
+      // Which of the last 3 recorded payments can still be undone (server-enforced)
+      let undoable = new Set();
+      try {
+        const resU = await fetch("/api/payments/undoable");
+        if (resU.ok) {
+          const rows = await resU.json();
+          undoable = new Set(rows.map((p) => Number(p.id)));
+        }
+      } catch (err) {
+        console.error("Fetch undoable payments error:", err);
+      }
+
       const tbody = document.getElementById("rep-ledger-list");
       if (!tbody) return;
 
       tbody.innerHTML = "";
       if (ledger.length === 0) {
-        tbody.innerHTML = '<tr><td colspan="9" style="text-align: center; color: #777;">NO TRANSACTION ENTRIES RECORDED</td></tr>';
+        tbody.innerHTML = '<tr><td colspan="10" style="text-align: center; color: #777;">NO TRANSACTION ENTRIES RECORDED</td></tr>';
       } else {
         ledger.forEach(p => {
           const tr = document.createElement("tr");
@@ -3819,6 +3877,38 @@ document.addEventListener("DOMContentLoaded", () => {
           const tdNotes = document.createElement("td");
           tdNotes.textContent = p.notes || "—";
           tr.appendChild(tdNotes);
+
+          // Undo: only the last 3 recorded payments, server-enforced via /api/payments/undoable
+          const tdUndo = document.createElement("td");
+          if (p.direction === "IN" && p.invoice_number && undoable.has(Number(p.id))) {
+            const btnUndo = document.createElement("button");
+            btnUndo.type = "button";
+            btnUndo.className = "btn btn-secondary-pill";
+            btnUndo.style.padding = "4px 10px";
+            btnUndo.style.fontSize = "11px";
+            btnUndo.textContent = "UNDO";
+            btnUndo.addEventListener("click", async () => {
+              if (!confirm(`Undo payment #TXN-${p.id} (₹${parseFloat(p.amount).toFixed(2)})?\nThe entry will be deleted and the invoice balance recalculated automatically.`)) return;
+              btnUndo.disabled = true;
+              btnUndo.textContent = "...";
+              try {
+                const resU = await fetch(`/api/payments/undo?id=${Number(p.id)}`, { method: "DELETE" });
+                const result = await resU.json();
+                if (!resU.ok) throw new Error(result.error || "Failed to undo payment");
+                await fetchPaymentsLedger();
+                if (typeof fetchInvoices === "function") fetchInvoices();
+              } catch (err) {
+                alert(`Undo failed: ${err.message}`);
+                btnUndo.disabled = false;
+                btnUndo.textContent = "UNDO";
+              }
+            });
+            tdUndo.appendChild(btnUndo);
+          } else {
+            tdUndo.textContent = "—";
+            tdUndo.style.color = "#777";
+          }
+          tr.appendChild(tdUndo);
 
           tbody.appendChild(tr);
         });
