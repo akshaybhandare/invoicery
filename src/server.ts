@@ -921,11 +921,20 @@ const server = serve({
         if (typeof body.amount !== "number" || !Number.isFinite(body.amount) || body.amount === 0) {
           return jsonResponse({ error: "amount must be a non-zero number (negative for adjustments that increase the balance)" }, 400);
         }
-        recordPayment(body);
+        if (typeof body.payment_date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(body.payment_date) || isNaN(Date.parse(body.payment_date))) {
+          return jsonResponse({ error: "payment_date must be a valid date string (YYYY-MM-DD)" }, 400);
+        }
+        // The adjustment marker is owned by the server (sign of the amount),
+        // not the client — normalize notes so the ledger stays consistent.
+        const notesRaw = typeof body.notes === "string" ? body.notes.replace(/^\[ADJUSTMENT\]\s*/i, "").trim() : "";
+        const normalizedBody = { ...body, notes: body.amount < 0 ? `[ADJUSTMENT] ${notesRaw}`.trim() : (notesRaw || null) };
+        recordPayment(normalizedBody);
         return jsonResponse({ success: true, message: "Payment recorded successfully" }, 201);
       } catch (err: any) {
         console.error("POST Payment error:", err);
-        return jsonResponse({ error: err.message || "Failed to record payment" }, 500);
+        // Known validation failures (e.g. "Invoice X not found") surface as 400
+        const status = /not found/i.test(err.message || "") ? 400 : 500;
+        return jsonResponse({ error: err.message || "Failed to record payment" }, status);
       }
     }
 

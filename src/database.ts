@@ -802,7 +802,7 @@ export function updateInvoice(inv: InvoicePayload, items: InvoiceItemPayload[]) 
   const transaction = db.transaction(() => {
     const existing = db.query(`
       SELECT invoice_number, status, grand_total,
-             COALESCE((SELECT SUM(amount) FROM payments WHERE invoice_number = invoices.invoice_number), 0) as paid_amount
+             ROUND(COALESCE((SELECT SUM(amount) FROM payments WHERE invoice_number = invoices.invoice_number), 0), 2) as paid_amount
       FROM invoices
       WHERE invoice_number = ?;
     `).get(inv.id) as { invoice_number: string; status: string; grand_total: number; paid_amount: number } | null;
@@ -830,7 +830,7 @@ export function updateInvoice(inv: InvoicePayload, items: InvoiceItemPayload[]) 
     let newStatus = inv.status || existing.status;
     const paidAmount = Number(existing.paid_amount) || 0;
     if (paidAmount > 0) {
-      if (paidAmount >= inv.grand_total) {
+      if (paidAmount >= inv.grand_total - 0.005) {
         newStatus = "Paid";
       } else {
         newStatus = "Partially Paid";
@@ -983,16 +983,20 @@ export function recordPayment(payment: PaymentPayload) {
       $notes: payment.notes || null
     });
 
-    // 2. Compute total payments recorded for this invoice
-    const sumRow = db.query("SELECT SUM(amount) as paid FROM payments WHERE invoice_number = ?;").get(payment.invoice_number) as { paid: number | null };
+    // 2. Compute total payments recorded for this invoice (rounded: REAL sums
+    //    accumulate float drift, which would break the >= grand_total compare)
+    const sumRow = db.query("SELECT ROUND(SUM(amount), 2) as paid FROM payments WHERE invoice_number = ?;").get(payment.invoice_number) as { paid: number | null };
     const paid = sumRow.paid || 0;
 
     // 3. Update status (signed entries supported: negative amounts = adjustments
     //    that increase the balance, so `paid` can legitimately be <= 0)
+    // NOTE: 'Unpaid' is NOT a valid status in the invoices CHECK constraint —
+    // zero/negative net payments map to 'Confirmed' (unpaid/awaiting payment),
+    // matching the convention in updateInvoice().
     let newStatus = "Partially Paid";
     if (paid <= 0) {
-      newStatus = "Unpaid";
-    } else if (paid >= invRow.grand_total) {
+      newStatus = "Confirmed";
+    } else if (paid >= invRow.grand_total - 0.005) {
       newStatus = "Paid";
     }
     updateInvoiceStatus(payment.invoice_number, newStatus);

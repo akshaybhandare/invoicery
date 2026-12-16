@@ -1032,7 +1032,10 @@ document.addEventListener("DOMContentLoaded", () => {
           
           const tdActions = document.createElement("td");
 
-          if (dueVal > 0.01) {
+          // PAY/ADJUST is available on every actionable invoice (Confirmed /
+          // Paid / Partially Paid): adjustments on a fully-paid invoice are a
+          // core scenario, so the button is not gated on dueVal > 0.01 anymore.
+          if (["Confirmed", "Paid", "Partially Paid"].includes(inv.status)) {
             const btnPay = document.createElement("button");
             btnPay.className = "btn-small edit";
             btnPay.style.backgroundColor = "#fc5000";
@@ -2111,8 +2114,12 @@ document.addEventListener("DOMContentLoaded", () => {
 
       const printPaidVal = parseFloat(invoice.paid_amount || 0);
       const printDueVal = parseFloat(invoice.grand_total) - printPaidVal;
-      document.getElementById("print-summary-paid").textContent = `₹${printPaidVal.toFixed(2)}`;
-      document.getElementById("print-summary-due").textContent = `₹${printDueVal.toFixed(2)}`;
+      // Negative paid = net adjustments exceeded payments: never print a
+      // negative PAID figure on a customer-facing invoice.
+      document.getElementById("print-summary-paid").textContent =
+        printPaidVal < 0 ? "₹0.00 (net adjusted)" : `₹${printPaidVal.toFixed(2)}`;
+      document.getElementById("print-summary-due").textContent =
+        `₹${printDueVal.toFixed(2)}${printPaidVal < 0 ? " (incl. adjustments)" : ""}`;
 
       // Toggle display of CGST/SGST/IGST in printed invoice based on GST configuration and locale
       const rowCgst = document.getElementById("print-row-cgst");
@@ -2468,8 +2475,10 @@ document.addEventListener("DOMContentLoaded", () => {
   function openRecordPaymentModal(invoice, dueVal) {
     document.getElementById("pay-invoice-no").value = invoice.id;
     document.getElementById("pay-balance-due-display").value = dueVal.toFixed(2);
-    document.getElementById("pay-amount").value = dueVal.toFixed(2);
-    document.getElementById("pay-amount").max = dueVal.toFixed(2);
+    // Fully-paid/over-adjusted invoices open with an empty amount: the user
+    // picks ADJUSTMENT and enters the increase explicitly.
+    document.getElementById("pay-amount").value = dueVal > 0 ? dueVal.toFixed(2) : "";
+    document.getElementById("pay-amount").max = dueVal > 0 ? dueVal.toFixed(2) : "";
     document.getElementById("pay-date").value = new Date().toISOString().split("T")[0];
     document.getElementById("pay-ref-no").value = "";
     document.getElementById("pay-notes").value = "";
@@ -2493,7 +2502,6 @@ document.addEventListener("DOMContentLoaded", () => {
     const mode = paymentEntryMode();
     const due = parseFloat(paymentModal.dataset.due || "0");
     const label = document.getElementById("pay-amount-label");
-    const hint = document.getElementById("pay-new-balance");
     const amountEl = document.getElementById("pay-amount");
     if (mode === "adjustment") {
       if (label) label.textContent = "Adjustment Amount (₹) *";
@@ -2510,10 +2518,10 @@ document.addEventListener("DOMContentLoaded", () => {
     const mode = paymentEntryMode();
     const amt = Math.abs(parseFloat(document.getElementById("pay-amount").value) || 0);
     const hint = document.getElementById("pay-new-balance");
-    if (!hint || (!amt && amt !== 0)) { if (hint) hint.textContent = ""; return; }
+    if (!amt) { if (hint) hint.textContent = ""; return; }
     const newDue = mode === "adjustment" ? due + amt : due - amt;
     hint.textContent = `Balance after this entry: ₹${newDue.toFixed(2)}` +
-      (newDue > due ? " (due increases)" : newDue < due ? " (due decreases)" : " (fully settled)");
+      (newDue <= 0.005 ? " (fully settled)" : newDue > due ? " (due increases)" : " (due decreases)");
   }
 
   document.querySelectorAll('input[name="pay-entry-type"]').forEach(radio => {
