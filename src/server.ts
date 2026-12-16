@@ -915,25 +915,34 @@ const server = serve({
     if (url.pathname === "/api/payments" && method === "POST") {
       try {
         const body = await req.json();
-        if (!body.invoice_number || !body.amount || !body.payment_date || !body.payment_method) {
-          return jsonResponse({ error: "Missing required payment fields: invoice_number, amount, payment_date, payment_method" }, 400);
-        }
         if (typeof body.amount !== "number" || !Number.isFinite(body.amount) || body.amount === 0) {
           return jsonResponse({ error: "amount must be a non-zero number (negative for adjustments that increase the balance)" }, 400);
+        }
+        if (!body.invoice_number || !body.payment_date || !body.payment_method) {
+          return jsonResponse({ error: "Missing required payment fields: invoice_number, payment_date, payment_method" }, 400);
         }
         if (typeof body.payment_date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(body.payment_date) || isNaN(Date.parse(body.payment_date))) {
           return jsonResponse({ error: "payment_date must be a valid date string (YYYY-MM-DD)" }, 400);
         }
-        // The adjustment marker is owned by the server (sign of the amount),
-        // not the client — normalize notes so the ledger stays consistent.
-        const notesRaw = typeof body.notes === "string" ? body.notes.replace(/^\[ADJUSTMENT\]\s*/i, "").trim() : "";
-        const normalizedBody = { ...body, notes: body.amount < 0 ? `[ADJUSTMENT] ${notesRaw}`.trim() : (notesRaw || null) };
-        recordPayment(normalizedBody);
+        if (body.notes != null && typeof body.notes !== "string") {
+          return jsonResponse({ error: "notes must be a string" }, 400);
+        }
+        // Notes are user content: never rewritten for positive (payment) rows.
+        // For adjustments the [ADJUSTMENT] marker is server-owned — added when
+        // absent, deduped when the client already sent one.
+        let notes = typeof body.notes === "string" ? body.notes.trim() : null;
+        if (body.amount < 0) {
+          if (notes && !/\[ADJUSTMENT\]/i.test(notes)) notes = `[ADJUSTMENT] ${notes}`;
+          else if (!notes) notes = "[ADJUSTMENT]";
+        } else {
+          notes = notes || null;
+        }
+        recordPayment({ ...body, notes });
         return jsonResponse({ success: true, message: "Payment recorded successfully" }, 201);
       } catch (err: any) {
         console.error("POST Payment error:", err);
-        // Known validation failures (e.g. "Invoice X not found") surface as 400
-        const status = /not found/i.test(err.message || "") ? 400 : 500;
+        // Known validation failures surface as 400, everything else as 500
+        const status = /not found|cannot accept payments|exceeds the invoice/i.test(err.message || "") ? 400 : 500;
         return jsonResponse({ error: err.message || "Failed to record payment" }, status);
       }
     }

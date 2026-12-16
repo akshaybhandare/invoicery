@@ -489,6 +489,46 @@ describe("Database Path & Full CRUD & Backup Verification", () => {
       expect(inv?.paid_amount).toBe(5000.1);
     });
 
+    test("Round-2: payments on Draft/Cancelled invoices are rejected (no resurrection, no stock mutation)", () => {
+      // Cancelled
+      db.run("UPDATE invoices SET status = 'Cancelled' WHERE invoice_number = ?;", [signedInvId]);
+      let threw = false;
+      try {
+        recordPayment({ invoice_number: signedInvId, amount: 1000, payment_date: "2026-12-16", payment_method: "UPI", notes: "should fail" });
+      } catch (e: any) {
+        threw = /cannot accept payments/.test(e.message);
+      }
+      expect(threw).toBe(true);
+      const cancelledInv = getInvoice(signedInvId)?.invoice;
+      expect(cancelledInv?.status).toBe("Cancelled"); // not resurrected
+
+      // Draft
+      db.run("UPDATE invoices SET status = 'Draft' WHERE invoice_number = ?;", [signedInvId]);
+      threw = false;
+      try {
+        recordPayment({ invoice_number: signedInvId, amount: 1000, payment_date: "2026-12-16", payment_method: "UPI" });
+      } catch (e: any) {
+        threw = /cannot accept payments/.test(e.message);
+      }
+      expect(threw).toBe(true);
+      expect(getInvoice(signedInvId)?.invoice.status).toBe("Draft");
+
+      // restore for later tests
+      db.run("UPDATE invoices SET status = 'Confirmed' WHERE invoice_number = ?;", [signedInvId]);
+    });
+
+    test("Round-2: adjustment magnitude is capped at the grand total", () => {
+      let threw = false;
+      try {
+        recordPayment({ invoice_number: signedInvId, amount: -1000000, payment_date: "2026-12-16", payment_method: "Cash" });
+      } catch (e: any) {
+        threw = /exceeds the invoice grand total/.test(e.message);
+      }
+      expect(threw).toBe(true);
+      const inv = getInvoice(signedInvId)?.invoice;
+      expect(inv?.paid_amount).toBe(5000.1); // unchanged by the rejected adjustment
+    });
+
     afterAll(() => {
       db.run("DELETE FROM payments WHERE invoice_number = ?;", [signedInvId]);
       db.run("DELETE FROM invoices WHERE invoice_number = ?;", [signedInvId]);

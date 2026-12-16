@@ -2119,7 +2119,8 @@ document.addEventListener("DOMContentLoaded", () => {
       document.getElementById("print-summary-paid").textContent =
         printPaidVal < 0 ? "₹0.00 (net adjusted)" : `₹${printPaidVal.toFixed(2)}`;
       document.getElementById("print-summary-due").textContent =
-        `₹${printDueVal.toFixed(2)}${printPaidVal < 0 ? " (incl. adjustments)" : ""}`;
+        `₹${Math.max(0, printDueVal).toFixed(2)}` +
+        (printDueVal < -0.005 ? " (overpaid)" : printPaidVal < 0 ? " (incl. adjustments)" : "");
 
       // Toggle display of CGST/SGST/IGST in printed invoice based on GST configuration and locale
       const rowCgst = document.getElementById("print-row-cgst");
@@ -3848,10 +3849,13 @@ document.addEventListener("DOMContentLoaded", () => {
           tr.appendChild(tdDate);
 
           const tdDir = document.createElement("td");
-          tdDir.textContent = p.direction;
+          // Negative IN rows are adjustments (increase the balance) — label and
+          // colour them so a red/green read of the ledger stays honest.
+          const isAdjustment = p.direction === "IN" && parseFloat(p.amount) < 0;
+          tdDir.textContent = isAdjustment ? "IN (ADJ)" : p.direction;
           tdDir.style.fontWeight = "bold";
           if (p.direction === "IN") {
-            tdDir.style.color = "green";
+            tdDir.style.color = isAdjustment ? "#d08700" : "green";
           } else {
             tdDir.style.color = "var(--color-ember)";
           }
