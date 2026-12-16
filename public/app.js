@@ -1009,6 +1009,10 @@ document.addEventListener("DOMContentLoaded", () => {
           const tdPaid = document.createElement("td");
           const paidVal = parseFloat(inv.paid_amount || 0);
           tdPaid.textContent = `₹${paidVal.toFixed(2)}`;
+          if (paidVal < 0) {
+            tdPaid.style.color = "var(--color-ember)";
+            tdPaid.title = "Includes adjustments that increased the balance";
+          }
           tr.appendChild(tdPaid);
 
           const tdDue = document.createElement("td");
@@ -2469,8 +2473,53 @@ document.addEventListener("DOMContentLoaded", () => {
     document.getElementById("pay-date").value = new Date().toISOString().split("T")[0];
     document.getElementById("pay-ref-no").value = "";
     document.getElementById("pay-notes").value = "";
+    // Reset to PAYMENT mode and stash the current due for the live balance preview
+    const typePayment = document.querySelector('input[name="pay-entry-type"][value="payment"]');
+    if (typePayment) typePayment.checked = true;
+    paymentModal.dataset.due = String(dueVal);
+    updatePaymentEntryTypeUI();
     paymentModal.classList.add("active");
   }
+
+  // Signed-entry toggle: PAYMENT reduces the balance, ADJUSTMENT increases it.
+  // The server stores adjustments as negative amounts; paid_amount = SUM(amount)
+  // over signed entries, so due = grand_total - SUM(amount) holds in both modes.
+  function paymentEntryMode() {
+    const checked = document.querySelector('input[name="pay-entry-type"]:checked');
+    return checked ? checked.value : "payment";
+  }
+
+  function updatePaymentEntryTypeUI() {
+    const mode = paymentEntryMode();
+    const due = parseFloat(paymentModal.dataset.due || "0");
+    const label = document.getElementById("pay-amount-label");
+    const hint = document.getElementById("pay-new-balance");
+    const amountEl = document.getElementById("pay-amount");
+    if (mode === "adjustment") {
+      if (label) label.textContent = "Adjustment Amount (₹) *";
+      if (amountEl) amountEl.max = "";
+    } else {
+      if (label) label.textContent = "Payment Amount (₹) *";
+      if (amountEl && due > 0) amountEl.max = due.toFixed(2);
+    }
+    updatePaymentNewBalance();
+  }
+
+  function updatePaymentNewBalance() {
+    const due = parseFloat(paymentModal.dataset.due || "0");
+    const mode = paymentEntryMode();
+    const amt = Math.abs(parseFloat(document.getElementById("pay-amount").value) || 0);
+    const hint = document.getElementById("pay-new-balance");
+    if (!hint || (!amt && amt !== 0)) { if (hint) hint.textContent = ""; return; }
+    const newDue = mode === "adjustment" ? due + amt : due - amt;
+    hint.textContent = `Balance after this entry: ₹${newDue.toFixed(2)}` +
+      (newDue > due ? " (due increases)" : newDue < due ? " (due decreases)" : " (fully settled)");
+  }
+
+  document.querySelectorAll('input[name="pay-entry-type"]').forEach(radio => {
+    radio.addEventListener("change", updatePaymentEntryTypeUI);
+  });
+  document.getElementById("pay-amount").addEventListener("input", updatePaymentNewBalance);
 
   btnCancelPayment.addEventListener("click", () => {
     paymentModal.classList.remove("active");
@@ -2478,13 +2527,18 @@ document.addEventListener("DOMContentLoaded", () => {
 
   paymentForm.addEventListener("submit", async (e) => {
     e.preventDefault();
+    const mode = paymentEntryMode();
+    const entered = Math.abs(parseFloat(document.getElementById("pay-amount").value) || 0);
+    if (!entered) { alert("Enter a non-zero amount"); return; }
     const payload = {
       invoice_number: document.getElementById("pay-invoice-no").value,
-      amount: parseFloat(document.getElementById("pay-amount").value),
+      // Adjustments are stored as negative amounts: paid_amount = SUM(amount)
+      // over signed entries, so due = grand_total - SUM(amount) in both modes.
+      amount: mode === "adjustment" ? -entered : entered,
       payment_date: document.getElementById("pay-date").value,
       payment_method: document.getElementById("pay-method").value,
       reference_number: document.getElementById("pay-ref-no").value.trim(),
-      notes: document.getElementById("pay-notes").value.trim()
+      notes: (mode === "adjustment" ? "[ADJUSTMENT] " : "") + document.getElementById("pay-notes").value.trim()
     };
 
     try {

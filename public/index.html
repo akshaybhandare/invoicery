@@ -1644,12 +1644,26 @@
           <input type="text" id="pay-balance-due-display" readonly>
         </div>
         <div class="form-group">
+          <label>Entry Type</label>
+          <div style="display: flex; gap: 8px;">
+            <label style="flex: 1; display: flex; align-items: center; gap: 6px; cursor: pointer;">
+              <input type="radio" name="pay-entry-type" value="payment" checked>
+              <span id="pay-type-payment-label">PAYMENT (reduces balance)</span>
+            </label>
+            <label style="flex: 1; display: flex; align-items: center; gap: 6px; cursor: pointer;">
+              <input type="radio" name="pay-entry-type" value="adjustment">
+              <span>ADJUSTMENT (increases balance)</span>
+            </label>
+          </div>
+        </div>
+        <div class="form-group">
           <label for="pay-date">Payment Date *</label>
           <input type="date" id="pay-date" required>
         </div>
         <div class="form-group">
-          <label for="pay-amount">Payment Amount (₹) *</label>
+          <label for="pay-amount" id="pay-amount-label">Payment Amount (₹) *</label>
           <input type="number" id="pay-amount" min="0.01" step="0.01" required>
+          <div id="pay-new-balance" style="font-size: 12px; color: #888; margin-top: 4px;"></div>
         </div>
         <div class="form-group">
           <label for="pay-method">Payment Method *</label>

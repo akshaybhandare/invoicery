@@ -918,6 +918,9 @@ const server = serve({
         if (!body.invoice_number || !body.amount || !body.payment_date || !body.payment_method) {
           return jsonResponse({ error: "Missing required payment fields: invoice_number, amount, payment_date, payment_method" }, 400);
         }
+        if (typeof body.amount !== "number" || !Number.isFinite(body.amount) || body.amount === 0) {
+          return jsonResponse({ error: "amount must be a non-zero number (negative for adjustments that increase the balance)" }, 400);
+        }
         recordPayment(body);
         return jsonResponse({ success: true, message: "Payment recorded successfully" }, 201);
       } catch (err: any) {

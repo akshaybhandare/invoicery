@@ -111,6 +111,7 @@ export interface Expense {
 
 export interface PaymentPayload {
   invoice_number: string;
+  /** Positive = customer payment (reduces balance). Negative = adjustment (increases balance). */
   amount: number;
   payment_date: string;
   payment_method: string;
@@ -986,9 +987,12 @@ export function recordPayment(payment: PaymentPayload) {
     const sumRow = db.query("SELECT SUM(amount) as paid FROM payments WHERE invoice_number = ?;").get(payment.invoice_number) as { paid: number | null };
     const paid = sumRow.paid || 0;
 
-    // 3. Update status
+    // 3. Update status (signed entries supported: negative amounts = adjustments
+    //    that increase the balance, so `paid` can legitimately be <= 0)
     let newStatus = "Partially Paid";
-    if (paid >= invRow.grand_total) {
+    if (paid <= 0) {
+      newStatus = "Unpaid";
+    } else if (paid >= invRow.grand_total) {
       newStatus = "Paid";
     }
     updateInvoiceStatus(payment.invoice_number, newStatus);
